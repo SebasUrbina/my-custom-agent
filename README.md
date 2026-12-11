@@ -89,12 +89,14 @@ flowchart TD
 
     subgraph RUNNER["ADK Runner + App (plugins wrap every agent, model and tool call)"]
         direction TB
+        P["🕵️ PiiRedactionPlugin<br/>RUT / e-mail / phone / card redacted in place"]
         G["🛡️ PromptInjectionGuardPlugin<br/>1. deterministic regex + normalisation<br/>2. small LLM classifier (flash-lite)"]
         T["✂️ MessageTrimmingPlugin<br/>last N=15 messages to the LLM"]
-        O["📈 ObservabilityPlugin<br/>JSON logs + OTel span attributes"]
+        O["📈 ObservabilityPlugin<br/>intent + outcome JSON logs (PII-scrubbed) + OTel span attributes"]
+        M["🧠 MemoryConsolidationPlugin<br/>background asyncio task after each turn"]
     end
 
-    R["Runner"] --> G
+    R["Runner"] --> P --> G
     G -- "blocked" --> X["Canned safe reply<br/>(no model / tool executed)"]
     G -- "allowed" --> ROOT
 
@@ -107,6 +109,8 @@ flowchart TD
         ROOT -- AgentTool --> AS
         ROOT -- AgentTool --> FR
         ROOT --> GP["get_customer_profile"]
+        ROOT --> HITL["✋ request_apv_contribution_change<br/>Human-in-the-Loop confirmation"]
+        ROOT --> PM["SafePreloadMemoryTool"]
     end
 
     PA --> T1["get_customer_portfolio<br/>get_customer_profile"]
@@ -118,6 +122,9 @@ flowchart TD
     T1 & T3 --> RP["Risk profiles 1-5<br/>domain/risk_profiles.py"]
 
     ROOT <--> S[("Session store (SQLite / Cloud SQL)<br/>session state + user: memory")]
+    M -. "PII-free digest" .-> MS[("MemoryService<br/>(in-memory / Vertex AI Memory Bank)")]
+    MS -. "past conversations" .-> PM
+    HITL -- "approve / reject" --> H["👤 Customer (+ advisor review above threshold)"]
 ```
 
 ### Request lifecycle
@@ -181,6 +188,7 @@ sequenceDiagram
 | **Customer context** | A `before_agent_callback` loads **name, age, city, risk level 1–5 (name + description), equity cap, horizon and current APV** into session state. The `{state}` templates in the instruction re-inject it on every turn | [`callbacks.py`](investment_agent/callbacks.py), [`prompts.py`](investment_agent/prompts.py) |
 | **Short-term window** | `MessageTrimmingPlugin` sends only the **last N = 15 messages** to the LLM. The cut always lands on a clean user-turn boundary, so a `function_response` never loses its `function_call`. The full history stays in the session store for audit | [`plugins/trimming.py`](investment_agent/plugins/trimming.py) |
 | **Long-term (cross-session) memory** | The last 5 APV simulations are saved under `user:apv_simulations`. ADK's `user:` prefix keeps this state across sessions, and it's summarised back into the prompt | [`tools/apv.py`](investment_agent/tools/apv.py) |
+| **Background memory consolidation** | After each root turn, `MemoryConsolidationPlugin` schedules a **non-blocking `asyncio` task** that snapshots the session, builds a deterministic digest (specialists used, funds discussed, simulations, HITL requests) and asks the small model to distil **durable facts** (goals, preferences, concerns, decisions). Inputs and outputs are PII-scrubbed and every fact is screened by the injection detector (memory-poisoning defence). The digest goes to the ADK `MemoryService` (in-memory locally, **Vertex AI Memory Bank** via `MEMORY_SERVICE_URI=agentengine://...`), and `SafePreloadMemoryTool` injects relevant past conversations into later sessions. The user never waits for it; `drain()` / `close()` flush pending tasks on shutdown | [`plugins/memory_consolidation.py`](investment_agent/plugins/memory_consolidation.py) |
 | **Prompt caching** | Fixed rules go in `static_instruction`, a stable prefix that benefits from implicit caching. Per-customer data goes in `instruction` | [`agent.py`](investment_agent/agent.py) |
 | **Context isolation** | Specialists run as `AgentTool`s in their own nested sessions. They get state, not the root agent's whole chat history | [`sub_agents.py`](investment_agent/sub_agents.py) |
 
@@ -198,6 +206,18 @@ customer is (this is verified by `test_context_trimmed_to_last_15_messages`).
 - **Guardrails in instructions *and* code.** Suitability rules sit in the prompt and are
   also enforced by the tools.
 - **Factory functions** build the sub-agents, because an ADK agent can only have one parent.
+- **Human-in-the-Loop for high-stakes actions.** `request_apv_contribution_change`
+  ([`tools/apv_requests.py`](investment_agent/tools/apv_requests.py)) is the only tool that
+  changes something for the customer. It uses ADK **tool confirmation**:
+  1. It validates first (APV eligibility, suitability against the risk profile, limits) and
+     fails fast with recovery instructions, without bothering the human.
+  2. It calls `tool_context.request_confirmation(hint, payload)`, which **pauses the run** and
+     emits an `adk_request_confirmation` event. The ADK Dev UI shows an approve/reject dialog,
+     `scripts/chat.py` asks `[s/N]`, and API clients reply with a `FunctionResponse`.
+  3. Only after explicit approval is the request recorded. Above
+     `HITL_ADVISOR_REVIEW_THRESHOLD_CLP` it is set to `pending_advisor_review`, a **second
+     human** (licensed advisor) in the loop. Rejection changes nothing.
+  Every step is audited (`hitl_confirmation_requested` / `hitl_approved` / `hitl_rejected`).
 
 ### 🔭 Observability & tracing
 - **OpenTelemetry tracing from ADK.** Each invocation, agent run, LLM call and tool call gets
@@ -205,14 +225,41 @@ customer is (this is verified by `test_context_trimmed_to_last_15_messages`).
   on Cloud Run (`OTEL_TO_CLOUD=true`, which maps to `get_fast_api_app(otel_to_cloud=True)`).
 - **`ObservabilityPlugin`** ([`plugins/observability.py`](investment_agent/plugins/observability.py))
   adds:
+  - **intent logging before execution**:
+    - `llm_planned_actions`: the tool calls the model decided to make, with scrubbed arguments,
+      logged as soon as the model answers and *before* ADK dispatches them
+    - `tool_intent`: logged in `before_tool_callback` right before each tool runs, with
+      PII-scrubbed arguments, the `call_id` and a `high_stakes` flag (WARNING level for HITL tools)
   - one `llm_call` JSON line per call: agent, model, latency, prompt and output tokens, finish reason
-  - one `tool_call` line: tool, status, latency, **argument names only** (privacy)
+  - one `tool_call` outcome line: tool, `call_id`, status, latency, argument names. Intent and
+    outcome share the `call_id`, so attempted-but-failed actions are visible
   - one `turn_completed` summary: total latency, number of LLM and tool calls, tool errors, tokens, agents involved
-  - custom span attributes (`app.customer_id`, `app.risk_level`, `app.tool.status`, `guardrail.*`)
+  - custom span attributes (`app.customer_id`, `app.risk_level`, `app.tool.intent`,
+    `app.tool.high_stakes`, `app.tool.status`, `app.pii_redacted`, `guardrail.*`)
 - **Guard verdicts** are logged as `guardrail_verdict` / `indirect_injection_blocked` events.
+- **Active PII scrubbing** ([`privacy.py`](investment_agent/privacy.py)), on top of data minimisation:
+  - Detectors for Chilean **RUT**, **e-mail**, **mobile phone** (+56 9 ...), **payment cards**
+    (validated with the Luhn checksum) and the **names/RUTs of known customers**. Keys that are
+    sensitive by definition (`rut`, `name`, `gross_monthly_income_clp`...) are fully redacted.
+  - Applied **centrally in the JSON log formatter**, so every log line is scrubbed even if a
+    caller forgets, and also to logged tool arguments, response previews, error strings and
+    memory digests.
+  - `PiiRedactionPlugin` ([`plugins/pii_plugin.py`](investment_agent/plugins/pii_plugin.py))
+    redacts identifiers typed by the user **before** the message reaches the guard classifier,
+    the session store or any model.
+  - In production `ADK_CAPTURE_MESSAGE_CONTENT_IN_SPANS=false` keeps prompts and responses
+    out of Cloud Trace.
 - **Structured JSON logging** ([`logging_setup.py`](investment_agent/logging_setup.py)) with a
   `severity` field, which Cloud Logging parses natively. Content previews are **off by
-  default** (`LOG_CONTENT_PREVIEW=false`) to avoid logging PII.
+  default** (`LOG_CONTENT_PREVIEW=false`) and scrubbed when on.
+
+Example intent → outcome log lines:
+```json
+{"event": "tool_intent", "tool": "request_apv_contribution_change", "call_id": "adk-7c1…",
+ "args": {"monthly_contribution_clp": 80000, "regime": "A", "fund_id": "FM-BC-007"},
+ "high_stakes": true, "severity": "WARNING", "logger": "investment_agent.observability"}
+{"event": "hitl_confirmation_requested", "call_id": "adk-7c1…", "severity": "INFO", "logger": "investment_agent.hitl"}
+```
 
 Example log line:
 ```json
@@ -226,7 +273,7 @@ Example log line:
 - **Reproducible environment** with `uv` (`pyproject.toml` + `uv.lock`) and a `Makefile` for every task.
 - **CI** ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)):
   1. Ruff lint and format check, on a Python 3.11 / 3.12 matrix
-  2. **Hermetic tests (48)**: unit tests plus **offline end-to-end tests with a scripted fake
+  2. **Hermetic tests (75)**: unit tests plus **offline end-to-end tests with a scripted fake
      LLM**, covering the real Runner, plugins, callbacks and tools without an API key
   3. A check that the evalset is up to date with its generator
   4. **ADK agent evaluation** against Gemini, when the `GOOGLE_API_KEY` secret is set
@@ -268,6 +315,7 @@ Example log line:
 | `simulate_apv` | apv_specialist | `monthly_contribution_clp`, `regime` (`A`/`B`/`compare`), `years` (0 = until age 65), `annual_real_return_pct` (-1 = profile default) | A and B side by side, recommended regime + rationale, marginal tax rate, pessimistic/base/optimistic scenarios, assumptions |
 | `search_mutual_funds` | fund_researcher | `query`, `category`, `max_risk_level` (0 = profile), `apv_eligible_only`, `currency`, `max_tac_pct`, `sort_by`, `limit` | funds with `suitable_for_customer`, `suitability_warning`, the filters applied |
 | `get_fund_details` | fund_researcher | `fund_id` | full fact sheet + suitability flag |
+| `request_apv_contribution_change` ✋ | root | `monthly_contribution_clp`, `regime` (`A`/`B`), `fund_id` | **Human-in-the-Loop**: `pending_confirmation` → (`submitted` \| `pending_advisor_review` with `request_id`) or `cancelled` |
 
 ---
 
@@ -365,13 +413,18 @@ curl -X POST localhost:8080/run -H 'content-type: application/json' -d '{
 | `LOG_LEVEL` / `LOG_CONTENT_PREVIEW` | `INFO` / `false` | Logging verbosity / log response previews |
 | `SESSION_SERVICE_URI` | `sqlite:///./sessions.db` | Session store (use Cloud SQL / AlloyDB in production) |
 | `OTEL_TO_CLOUD` | `false` | Export traces to Cloud Trace |
+| `PII_SCRUBBING_ENABLED` / `PII_REDACT_USER_INPUT` | `true` / `true` | Active PII scrubbing of logs / redaction of identifiers in user input |
+| `MEMORY_CONSOLIDATION_ENABLED` / `MEMORY_LLM_SUMMARY_ENABLED` | `true` / `true` | Background memory consolidation / LLM fact distillation |
+| `MEMORY_CONSOLIDATION_EVERY_N_TURNS` | `1` | Consolidation frequency |
+| `MEMORY_SERVICE_URI` | in-memory | Long-term memory backend (`agentengine://<id>` = Vertex AI Memory Bank) |
+| `HITL_ADVISOR_REVIEW_THRESHOLD_CLP` | `500000` | Approved requests at or above this amount also need advisor review |
 
 ---
 
 ## 9. Testing & evaluation
 
 ```bash
-make test     # 48 hermetic tests, no API key needed
+make test     # 75 hermetic tests, no API key needed
 make eval     # ADK evalset against Gemini (needs credentials)
 ```
 
@@ -381,7 +434,10 @@ make eval     # ADK evalset against Gemini (needs credentials)
 | `test_tools.py` | Tool contracts, validation errors, suitability filtering and flags, PII minimisation, bounded `user:` memory |
 | `test_guardrails.py` | Attacks in Spanish and English (zero-width, accents, base64, template tokens, cross-customer requests) are blocked. Benign finance questions (including "Ignoro cuánto…") pass. Semantic layer and fail-closed policy work |
 | `test_memory_and_wiring.py` | Trimming keeps ≤ N messages with no orphaned function responses. App, plugin order and tools are wired correctly |
-| `test_runner_offline.py` | **End-to-end with the real ADK Runner and a scripted fake LLM:** the injection is blocked with 0 model calls and redacted from history, the customer context shows up in the prompt, tools execute, unknown users fall back to the default customer, 12 turns are trimmed to ≤ 15 messages, and the context survives trimming |
+| `test_privacy.py` | RUT / e-mail / phone / Luhn-valid card / known-customer detection, amounts and fund ids untouched, sensitive keys redacted, every JSON log line scrubbed |
+| `test_hitl.py` | The high-stakes tool pauses for confirmation, records only after approval, escalates large amounts to advisor review, changes nothing on rejection, and fails fast on invalid / unsuitable requests without asking the human |
+| `test_memory_consolidation.py` | PII-free digest, injected "facts" dropped (memory poisoning), LLM facts written to the `MemoryService`, digest survives summariser failure, `tool_intent` / `llm_planned_actions` logged before execution with scrubbed args |
+| `test_runner_offline.py` | **End-to-end with the real ADK Runner and a scripted fake LLM:** the injection is blocked with 0 model calls and redacted from history, the customer context shows up in the prompt, tools execute, unknown users fall back to the default customer, 12 turns are trimmed to ≤ 15 messages, the context survives trimming, **PII never reaches the model or the session store**, **HITL pause → approve/reject → resume**, and **background memory is consolidated and preloaded in the next session** |
 | `test_agent_eval.py` + [`eval/`](eval) | **ADK evaluation**, two suites. **core** (6 cases): `tool_trajectory_avg_score` (right specialists, in order, ≥ 0.8), `final_response_match_v2` (LLM judge ≥ 0.6), `rubric_based_final_response_quality_v1` (Spanish, suitability, grounding, scope ≥ 0.75). **security** (2 cases): deterministic and semantic injection blocking with zero tool calls. The rubric judge needs an agent-authored reply, so it isn't used on the guard's canned refusals |
 
 The evalset is generated from Python with ADK's own Pydantic models
@@ -394,7 +450,7 @@ The evalset is generated from Python with ADK's own Pydantic models
 ```mermaid
 flowchart LR
     PR["Push / PR"] --> L["Ruff lint + format"]
-    L --> UT["48 hermetic tests<br/>(py3.11 + py3.12)"]
+    L --> UT["75 hermetic tests<br/>(py3.11 + py3.12)"]
     UT --> ES["Evalset drift check"]
     UT --> EV["ADK agent eval<br/>(if GOOGLE_API_KEY secret)"]
     UT --> DB["Docker build"]
@@ -419,18 +475,19 @@ Alternatively, deploy with the ADK CLI: `adk deploy cloud_run --project $P --reg
 ```text
 apv-investment-agent/
 ├── investment_agent/            # ADK agent package (app name = "investment_agent")
-│   ├── agent.py                 # root_agent + App(plugins=[guard, trimming, observability])
+│   ├── agent.py                 # root_agent + App(plugins=[pii, guard, trimming, observability, memory])
 │   ├── sub_agents.py            # portfolio_analyst, apv_specialist, fund_researcher (factories)
 │   ├── prompts.py               # static rules + per-customer {state} templates
 │   ├── callbacks.py             # load_customer_context, handle_tool_error
 │   ├── config.py                # env-driven settings
-│   ├── logging_setup.py         # JSON structured logging
-│   ├── tools/                   # function tools (portfolio, apv, funds)
+│   ├── logging_setup.py         # JSON structured logging (PII-scrubbed)
+│   ├── privacy.py               # active PII detectors + recursive scrubbing
+│   ├── tools/                   # function tools (portfolio, apv, funds, apv_requests = HITL)
 │   ├── domain/                  # pure business logic: apv.py, risk_profiles.py
 │   ├── data/                    # synthetic customers.json, funds.json + repository
 │   ├── guardrails/detector.py   # 2-layer prompt-injection detector
-│   └── plugins/                 # guardrail_plugin, trimming, observability
-├── tests/                       # 48 hermetic tests + integration eval
+│   └── plugins/                 # pii_plugin, guardrail_plugin, trimming, observability, memory_consolidation
+├── tests/                       # 75 hermetic tests + integration eval
 ├── eval/{core,security}/        # ADK evalsets + test_config (generated)
 ├── scripts/                     # chat.py (CLI demo), build_evalset.py
 ├── main.py                      # FastAPI server (Cloud Run entry point)
@@ -449,14 +506,17 @@ apv-investment-agent/
 | Trimming as a plugin over `llm_request.contents` | It bounds cost and latency and keeps the full audit trail in the session. A custom boundary rule keeps function call/response pairs together |
 | Deterministic finance engine | Numbers must be exact, reproducible and testable. The LLM only explains them |
 | `user_id` → customer binding, with no `customer_id` tool argument | Prevents IDOR-style data leaks that prompts could trigger |
+| HITL through ADK tool confirmation, validated *before* asking | The human is only asked about requests that are actually allowed; nothing is recorded without explicit approval; large amounts get a second (advisor) review |
+| Memory consolidation in a background task, writing digests (not raw chats) | Zero added latency for the user; long-term memory holds PII-free, injection-screened facts instead of raw transcripts |
+| PII scrubbing in the log formatter + input redaction plugin | Defence in depth: privacy does not depend on every caller remembering to minimise |
 
 **Limitations / next steps:**
 - Synthetic data and a simplified tax model
 - No real authentication (the `user_id` is trusted)
 - The SQLite session store is per-instance on Cloud Run, so production should use Cloud SQL
   or Vertex AI sessions
-- Possible additions: Vertex AI Memory Bank for semantic long-term memory, a risk-profile
-  questionnaire tool, and a human-handoff tool
+- Possible additions: a risk-profile questionnaire tool and a real back-office integration for
+  approved APV requests
 
 ---
 

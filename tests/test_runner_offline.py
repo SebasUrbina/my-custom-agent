@@ -137,3 +137,114 @@ async def test_context_trimmed_to_last_15_messages(fake):
     assert "Pregunta número 0 " not in str(last.contents)
     # Durable context (state -> instruction) survives trimming
     assert "Camila Rojas Fuentes" in str(last.config.system_instruction) + str(last.contents)
+
+
+# -- PII redaction -------------------------------------------------------------
+
+
+async def test_pii_redacted_before_storage_and_any_model(fake):
+    runner = _runner(fake)
+    s = await runner.session_service.create_session(app_name="investment_agent", user_id="CL-002")
+    await _send(
+        runner, "CL-002", s.id, "Mi RUT es 12.345.678-5 y mi correo jorge@mail.cl, ¿mi perfil?"
+    )
+    sent = str(fake.requests[0].contents)
+    assert "12.345.678-5" not in sent and "jorge@mail.cl" not in sent
+    session = await runner.session_service.get_session(
+        app_name="investment_agent", user_id="CL-002", session_id=s.id
+    )
+    stored = " ".join(
+        p.text for e in session.events if e.author == "user" for p in e.content.parts if p.text
+    )
+    assert "[RUT]" in stored and "[EMAIL]" in stored and "12.345.678-5" not in stored
+
+
+# -- Human-in-the-Loop ---------------------------------------------------------
+
+CONFIRMATION_CALL = "adk_request_confirmation"
+
+
+def _confirmation_calls(events) -> list[types.FunctionCall]:
+    return [
+        p.function_call
+        for e in events
+        for p in (e.content.parts if e.content else None) or []
+        if p.function_call and p.function_call.name == CONFIRMATION_CALL
+    ]
+
+
+async def _hitl_session(fake):
+    fake.script = [
+        _call(
+            "request_apv_contribution_change",
+            {"monthly_contribution_clp": 80000, "regime": "A", "fund_id": "FM-BC-007"},
+        )
+    ]
+    runner = _runner(fake)
+    s = await runner.session_service.create_session(app_name="investment_agent", user_id="CL-002")
+    events = await _send(
+        runner, "CL-002", s.id, "Quiero contratar un APV de 80 mil, régimen A, en FM-BC-007"
+    )
+    return runner, s, events
+
+
+async def _answer(runner, session_id, call, confirmed: bool):
+    reply = types.Content(
+        role="user",
+        parts=[
+            types.Part(
+                function_response=types.FunctionResponse(
+                    id=call.id, name=CONFIRMATION_CALL, response={"confirmed": confirmed}
+                )
+            )
+        ],
+    )
+    return [
+        e
+        async for e in runner.run_async(user_id="CL-002", session_id=session_id, new_message=reply)
+    ]
+
+
+async def _state(runner, session_id) -> dict:
+    session = await runner.session_service.get_session(
+        app_name="investment_agent", user_id="CL-002", session_id=session_id
+    )
+    return session.state
+
+
+async def test_hitl_pauses_and_executes_only_after_approval(fake):
+    runner, s, events = await _hitl_session(fake)
+    calls = _confirmation_calls(events)
+    assert calls, "the high-stakes tool must pause for human confirmation"
+    assert "user:apv_change_requests" not in await _state(runner, s.id)
+
+    await _answer(runner, s.id, calls[0], confirmed=True)
+    requests = (await _state(runner, s.id))["user:apv_change_requests"]
+    assert len(requests) == 1 and requests[0]["status"] == "submitted"
+    assert requests[0]["fund_id"] == "FM-BC-007"
+
+
+async def test_hitl_rejection_changes_nothing(fake):
+    runner, s, events = await _hitl_session(fake)
+    await _answer(runner, s.id, _confirmation_calls(events)[0], confirmed=False)
+    assert not (await _state(runner, s.id)).get("user:apv_change_requests")
+
+
+# -- Background long-term memory -----------------------------------------------
+
+
+async def test_memory_consolidated_in_background_and_preloaded_next_session(fake):
+    memory_plugin = next(p for p in real_app.plugins if p.name == "memory_consolidation")
+    runner = _runner(fake)
+    s1 = await runner.session_service.create_session(app_name="investment_agent", user_id="CL-004")
+    await _send(runner, "CL-004", s1.id, "Busco fondos para mi APV")
+    await memory_plugin.drain()
+
+    found = await runner.memory_service.search_memory(
+        app_name="investment_agent", user_id="CL-004", query="memoria consolidada"
+    )
+    assert found.memories, "background task must write the session digest to memory"
+
+    s2 = await runner.session_service.create_session(app_name="investment_agent", user_id="CL-004")
+    await _send(runner, "CL-004", s2.id, "Recuérdame la memoria consolidada de lo que vimos")
+    assert "Memoria consolidada" in str(fake.requests[-1].config.system_instruction)

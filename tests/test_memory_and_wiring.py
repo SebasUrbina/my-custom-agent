@@ -65,7 +65,10 @@ def test_app_wiring():
         "apv_specialist",
         "fund_researcher",
         "get_customer_profile",
+        "request_apv_contribution_change",
+        "preload_memory",
     } <= tool_names
     plugin_names = [p.name for p in app.plugins]
-    assert plugin_names[0] == "prompt_injection_guard"
-    assert "message_trimming" in plugin_names and "observability" in plugin_names
+    # PII is redacted in place first, then the guard screens the clean text.
+    assert plugin_names[:2] == ["pii_redaction", "prompt_injection_guard"]
+    assert {"message_trimming", "observability", "memory_consolidation"} <= set(plugin_names)

@@ -22,6 +22,10 @@ app = get_fast_api_app(
     # Sessions persist user-scoped memory (e.g. past APV simulations).
     # Use a Cloud SQL / AlloyDB URI in production for durability across instances.
     session_service_uri=os.getenv("SESSION_SERVICE_URI", "sqlite:///./sessions.db"),
+    # Long-term memory written by MemoryConsolidationPlugin (background task)
+    # and read by PreloadMemoryTool. Unset = in-memory; use
+    # "agentengine://<agent_engine_id>" for Vertex AI Memory Bank in production.
+    memory_service_uri=os.getenv("MEMORY_SERVICE_URI") or None,
     web=os.getenv("SERVE_WEB_UI", "true").lower() == "true",
     allow_origins=os.getenv("ALLOW_ORIGINS", "*").split(","),
     # Export ADK OpenTelemetry traces/logs to Cloud Trace & Cloud Logging.

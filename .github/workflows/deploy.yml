@@ -55,6 +55,8 @@ jobs:
             GOOGLE_CLOUD_PROJECT=${{ vars.GCP_PROJECT_ID }}
             LOG_LEVEL=INFO
             SERVE_WEB_UI=true
+            ADK_CAPTURE_MESSAGE_CONTENT_IN_SPANS=false
+            PII_SCRUBBING_ENABLED=true
           secrets: |
             GOOGLE_API_KEY=google-api-key:latest
 

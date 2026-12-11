@@ -5,9 +5,18 @@ call and tool call (visible in the `adk web` Trace tab, or in Cloud Trace with
 `--otel_to_cloud`). This plugin adds the business/ops layer on top:
 
 * one JSON log line per LLM call (agent, model, latency, token usage)
-* one JSON log line per tool call (tool, latency, status, arg names only)
+* **intent logging before execution**:
+  - ``llm_planned_actions``: the tool calls the model decided to make, logged
+    as soon as the model answers and *before* ADK dispatches them
+  - ``tool_intent``: logged in ``before_tool_callback`` right before each tool
+    runs, with PII-scrubbed arguments and a ``high_stakes`` flag
+* one JSON log line per tool outcome (tool, latency, status)
 * one JSON summary per turn (total latency, #LLM calls, #tool calls, tokens)
 * custom attributes on the active span (customer risk level, tool status...)
+
+Every argument, preview and error string goes through ``privacy.scrub``
+(active PII scrubbing) before it is logged or attached to a span; the JSON
+formatter scrubs the final line again as defence in depth.
 
 JSON lines are parsed natively by Cloud Logging on Cloud Run.
 """
@@ -24,8 +33,13 @@ from google.adk.plugins.base_plugin import BasePlugin
 from opentelemetry import trace
 
 from .. import config
+from ..privacy import scrub, scrub_text
 
 logger = logging.getLogger("investment_agent.observability")
+
+# Tools that change customer data / money and therefore go through HITL.
+HIGH_STAKES_TOOLS = frozenset({"request_apv_contribution_change"})
+_MAX_ARG_CHARS = 300
 
 
 @dataclass
@@ -42,6 +56,15 @@ class _TurnStats:
 
 def _log(payload: dict, level: int = logging.INFO) -> None:
     logger.log(level, json.dumps(payload, ensure_ascii=False, default=str))
+
+
+def _safe_args(args: dict | None) -> dict:
+    """PII-scrubbed, size-bounded copy of tool arguments for logs/spans."""
+    safe = scrub(dict(args or {}))
+    return {
+        k: (v[:_MAX_ARG_CHARS] + "..." if isinstance(v, str) and len(v) > _MAX_ARG_CHARS else v)
+        for k, v in safe.items()
+    }
 
 
 class ObservabilityPlugin(BasePlugin):
@@ -119,8 +142,29 @@ class ObservabilityPlugin(BasePlugin):
         }
         if config.LOG_CONTENT_PREVIEW and llm_response.content and llm_response.content.parts:
             text = " ".join(p.text for p in llm_response.content.parts if p.text)
-            payload["response_preview"] = text[:200]
+            payload["response_preview"] = scrub_text(text[:200])
         _log(payload)
+
+        # Intent logging: what the model decided to do, before ADK executes it.
+        planned = [
+            {
+                "tool": p.function_call.name,
+                "call_id": p.function_call.id,
+                "args": _safe_args(p.function_call.args),
+                "high_stakes": p.function_call.name in HIGH_STAKES_TOOLS,
+            }
+            for p in (llm_response.content.parts if llm_response.content else None) or []
+            if p.function_call
+        ]
+        if planned:
+            _log(
+                {
+                    "event": "llm_planned_actions",
+                    "invocation_id": callback_context.invocation_id,
+                    "agent": callback_context.agent_name,
+                    "actions": planned,
+                }
+            )
         return None
 
     async def on_model_error_callback(self, *, callback_context, llm_request, error):
@@ -129,7 +173,7 @@ class ObservabilityPlugin(BasePlugin):
                 "event": "llm_error",
                 "invocation_id": callback_context.invocation_id,
                 "agent": callback_context.agent_name,
-                "error": repr(error),
+                "error": scrub_text(repr(error)),
             },
             logging.ERROR,
         )
@@ -138,6 +182,24 @@ class ObservabilityPlugin(BasePlugin):
     # -- tools --------------------------------------------------------------
     async def before_tool_callback(self, *, tool, tool_args, tool_context):
         self._tool_starts[tool_context.function_call_id or tool.name] = time.perf_counter()
+        high_stakes = tool.name in HIGH_STAKES_TOOLS
+        span = trace.get_current_span()
+        span.set_attribute("app.tool.intent", tool.name)
+        span.set_attribute("app.tool.high_stakes", high_stakes)
+        # Logged BEFORE execution so the audit trail shows what was attempted
+        # even if the tool crashes, hangs or is stopped by a HITL rejection.
+        _log(
+            {
+                "event": "tool_intent",
+                "invocation_id": tool_context.invocation_id,
+                "agent": tool_context.agent_name,
+                "tool": tool.name,
+                "call_id": tool_context.function_call_id,
+                "args": _safe_args(tool_args),
+                "high_stakes": high_stakes,
+            },
+            logging.WARNING if high_stakes else logging.INFO,
+        )
         return None
 
     async def after_tool_callback(self, *, tool, tool_args, tool_context, result):
@@ -156,6 +218,7 @@ class ObservabilityPlugin(BasePlugin):
                 "invocation_id": tool_context.invocation_id,
                 "agent": tool_context.agent_name,
                 "tool": tool.name,
+                "call_id": tool_context.function_call_id,
                 "arg_names": sorted(tool_args),
                 "status": status,
                 "latency_ms": round((time.perf_counter() - start) * 1000) if start else None,
@@ -170,7 +233,7 @@ class ObservabilityPlugin(BasePlugin):
                 "event": "tool_exception",
                 "invocation_id": tool_context.invocation_id,
                 "tool": tool.name,
-                "error": repr(error),
+                "error": scrub_text(repr(error)),
             },
             logging.ERROR,
         )
