@@ -1,0 +1,14 @@
+.env
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+*.db
+*.sqlite
+.adk/
+dist/
+build/
+*.egg-info/
+eval/*.evalset_result.json
+.DS_Store

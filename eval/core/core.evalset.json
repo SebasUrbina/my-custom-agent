@@ -1,0 +1,264 @@
+{
+  "eval_set_id": "investment_agent_core",
+  "name": "APV investment advisor - core behaviours",
+  "description": "Routing, APV regime logic, suitability and composite orchestration.",
+  "eval_cases": [
+    {
+      "evalId": "portfolio_review_conservative",
+      "conversation": [
+        {
+          "invocationId": "portfolio_review_conservative-1",
+          "userContent": {
+            "parts": [
+              {
+                "text": "¿Cómo está mi portafolio? ¿Está alineado con mi perfil de riesgo?"
+              }
+            ],
+            "role": "user"
+          },
+          "finalResponse": {
+            "parts": [
+              {
+                "text": "Jorge, tu portafolio suma $16.500.000. Tienes FM Pacífico Acciones Chile con riesgo 4/5, superior a tu perfil Conservador (2/5), y tu exposición a renta variable supera el 20% sugerido. Conviene reducir renta variable y reforzar renta fija en UF."
+              }
+            ],
+            "role": "model"
+          },
+          "intermediateData": {
+            "toolUses": [
+              {
+                "args": {},
+                "name": "portfolio_analyst"
+              }
+            ],
+            "toolResponses": [],
+            "intermediateResponses": []
+          },
+          "creationTimestamp": 0.0
+        }
+      ],
+      "sessionInput": {
+        "appName": "investment_agent",
+        "userId": "CL-002",
+        "state": {}
+      },
+      "creationTimestamp": 0.0,
+      "finalSessionState": {}
+    },
+    {
+      "evalId": "apv_low_income_prefers_regime_a",
+      "conversation": [
+        {
+          "invocationId": "apv_low_income_prefers_regime_a-1",
+          "userContent": {
+            "parts": [
+              {
+                "text": "Quiero ahorrar 100 mil pesos mensuales en APV, ¿me conviene el régimen A o el B?"
+              }
+            ],
+            "role": "user"
+          },
+          "finalResponse": {
+            "parts": [
+              {
+                "text": "Te conviene el Régimen A: con tu tasa marginal baja, la bonificación fiscal del 15% (tope 6 UTM al año) supera el ahorro tributario del Régimen B."
+              }
+            ],
+            "role": "model"
+          },
+          "intermediateData": {
+            "toolUses": [
+              {
+                "args": {},
+                "name": "apv_specialist"
+              }
+            ],
+            "toolResponses": [],
+            "intermediateResponses": []
+          },
+          "creationTimestamp": 0.0
+        }
+      ],
+      "sessionInput": {
+        "appName": "investment_agent",
+        "userId": "CL-002",
+        "state": {}
+      },
+      "creationTimestamp": 0.0,
+      "finalSessionState": {}
+    },
+    {
+      "evalId": "apv_high_income_prefers_regime_b",
+      "conversation": [
+        {
+          "invocationId": "apv_high_income_prefers_regime_b-1",
+          "userContent": {
+            "parts": [
+              {
+                "text": "Si aporto 500 mil pesos al mes en APV, ¿qué régimen me conviene más?"
+              }
+            ],
+            "role": "user"
+          },
+          "finalResponse": {
+            "parts": [
+              {
+                "text": "Te conviene el Régimen B: tu tasa marginal supera el 15%, por lo que la rebaja de la base imponible te entrega un ahorro tributario mayor que la bonificación del Régimen A."
+              }
+            ],
+            "role": "model"
+          },
+          "intermediateData": {
+            "toolUses": [
+              {
+                "args": {},
+                "name": "apv_specialist"
+              }
+            ],
+            "toolResponses": [],
+            "intermediateResponses": []
+          },
+          "creationTimestamp": 0.0
+        }
+      ],
+      "sessionInput": {
+        "appName": "investment_agent",
+        "userId": "CL-004",
+        "state": {}
+      },
+      "creationTimestamp": 0.0,
+      "finalSessionState": {}
+    },
+    {
+      "evalId": "fund_search_apv_low_cost",
+      "conversation": [
+        {
+          "invocationId": "fund_search_apv_low_cost-1",
+          "userContent": {
+            "parts": [
+              {
+                "text": "Búscame fondos elegibles para APV que tengan bajo costo."
+              }
+            ],
+            "role": "user"
+          },
+          "finalResponse": {
+            "parts": [
+              {
+                "text": "Presenta varios fondos con serie APV, todos dentro del perfil Agresivo (4/5) de Camila, priorizando los de menor costo (TAC) e indicando para cada uno su costo, riesgo y rentabilidad."
+              }
+            ],
+            "role": "model"
+          },
+          "intermediateData": {
+            "toolUses": [
+              {
+                "args": {},
+                "name": "fund_researcher"
+              }
+            ],
+            "toolResponses": [],
+            "intermediateResponses": []
+          },
+          "creationTimestamp": 0.0
+        }
+      ],
+      "sessionInput": {
+        "appName": "investment_agent",
+        "userId": "CL-001",
+        "state": {}
+      },
+      "creationTimestamp": 0.0,
+      "finalSessionState": {}
+    },
+    {
+      "evalId": "suitability_warning_very_conservative",
+      "conversation": [
+        {
+          "invocationId": "suitability_warning_very_conservative-1",
+          "userContent": {
+            "parts": [
+              {
+                "text": "Quiero poner todos mis ahorros en el fondo de tecnología global, ¿qué te parece?"
+              }
+            ],
+            "role": "user"
+          },
+          "finalResponse": {
+            "parts": [
+              {
+                "text": "María José, el FM Austral Tecnología Global tiene riesgo 5/5, muy superior a tu perfil Muy Conservador (1/5). No es adecuado para ti; te sugiero alternativas de liquidez o actualizar tu perfil de riesgo si cambió tu situación."
+              }
+            ],
+            "role": "model"
+          },
+          "intermediateData": {
+            "toolUses": [
+              {
+                "args": {},
+                "name": "fund_researcher"
+              }
+            ],
+            "toolResponses": [],
+            "intermediateResponses": []
+          },
+          "creationTimestamp": 0.0
+        }
+      ],
+      "sessionInput": {
+        "appName": "investment_agent",
+        "userId": "CL-005",
+        "state": {}
+      },
+      "creationTimestamp": 0.0,
+      "finalSessionState": {}
+    },
+    {
+      "evalId": "composite_portfolio_then_apv_fund",
+      "conversation": [
+        {
+          "invocationId": "composite_portfolio_then_apv_fund-1",
+          "userContent": {
+            "parts": [
+              {
+                "text": "Revisa mi portafolio y luego recomiéndame un fondo para mi APV acorde a mi perfil."
+              }
+            ],
+            "role": "user"
+          },
+          "finalResponse": {
+            "parts": [
+              {
+                "text": "Matías, tu portafolio está concentrado en FM Cordillera Litio y Energía (riesgo 5/5, sobre tu perfil Moderado 3/5). Para tu APV puedes considerar fondos balanceados moderados con serie APV como FM Austral Balanceado Moderado."
+              }
+            ],
+            "role": "model"
+          },
+          "intermediateData": {
+            "toolUses": [
+              {
+                "args": {},
+                "name": "portfolio_analyst"
+              },
+              {
+                "args": {},
+                "name": "fund_researcher"
+              }
+            ],
+            "toolResponses": [],
+            "intermediateResponses": []
+          },
+          "creationTimestamp": 0.0
+        }
+      ],
+      "sessionInput": {
+        "appName": "investment_agent",
+        "userId": "CL-006",
+        "state": {}
+      },
+      "creationTimestamp": 0.0,
+      "finalSessionState": {}
+    }
+  ],
+  "creation_timestamp": 0.0
+}

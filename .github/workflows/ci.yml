@@ -1,0 +1,74 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint-and-test:
+    name: Lint & unit tests (py${{ matrix.python }})
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python: ["3.11", "3.12"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+          python-version: ${{ matrix.python }}
+      - run: uv sync --frozen
+      - name: Ruff lint
+        run: uv run ruff check .
+      - name: Ruff format check
+        run: uv run ruff format --check .
+      - name: Unit + offline end-to-end tests (hermetic, fake LLM)
+        run: uv run pytest -m "not integration" -q
+      - name: Evalset schema is up to date
+        run: |
+          uv run python scripts/build_evalset.py
+          git diff --exit-code eval/
+
+  agent-eval:
+    name: Agent evaluation (Gemini)
+    needs: lint-and-test
+    runs-on: ubuntu-latest
+    # Runs only when the repository has the secret configured (forks/PRs skip it).
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+    env:
+      GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY }}
+      GOOGLE_GENAI_USE_VERTEXAI: "FALSE"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+          python-version: "3.12"
+      - run: uv sync --frozen
+      - name: Run ADK evalset
+        if: ${{ env.GOOGLE_API_KEY != '' }}
+        run: uv run pytest -m integration -s -q
+      - name: Skip notice
+        if: ${{ env.GOOGLE_API_KEY == '' }}
+        run: echo "::notice::GOOGLE_API_KEY secret not set - agent evaluation skipped."
+
+  docker:
+    name: Docker build
+    needs: lint-and-test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: false
+          tags: apv-investment-agent:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max

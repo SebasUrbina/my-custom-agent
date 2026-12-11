@@ -1,0 +1,113 @@
+{
+  "_disclaimer": "SYNTHETIC DATA. All customers, RUTs, incomes and balances are fictitious and generated for simulation only.",
+  "customers": [
+    {
+      "customer_id": "CL-001",
+      "name": "Camila Rojas Fuentes",
+      "rut": "11.111.111-1",
+      "age": 34,
+      "city": "Santiago",
+      "occupation": "Ingeniera de software",
+      "gross_monthly_income_clp": 3200000,
+      "risk_level": 4,
+      "investment_horizon_years": 25,
+      "goals": ["Mejorar pensión", "Pie para departamento en 5 años"],
+      "apv": {"has_apv": true, "regime": "A", "monthly_contribution_clp": 100000, "fund_id": "FM-BM-008"},
+      "holdings": [
+        {"fund_id": "FM-BM-008", "account": "APV", "amount_clp": 4200000},
+        {"fund_id": "FM-AG-012", "account": "Inversión", "amount_clp": 6800000},
+        {"fund_id": "FM-MM-001", "account": "Inversión", "amount_clp": 2500000},
+        {"fund_id": "FM-AS-015", "account": "Inversión", "amount_clp": 1500000}
+      ]
+    },
+    {
+      "customer_id": "CL-002",
+      "name": "Jorge Muñoz Contreras",
+      "rut": "12.222.222-2",
+      "age": 58,
+      "city": "Valparaíso",
+      "occupation": "Profesor de enseñanza media",
+      "gross_monthly_income_clp": 1450000,
+      "risk_level": 2,
+      "investment_horizon_years": 7,
+      "goals": ["Complementar pensión", "Fondo de emergencia"],
+      "apv": {"has_apv": false},
+      "holdings": [
+        {"fund_id": "FM-DL-004", "account": "Inversión", "amount_clp": 9500000},
+        {"fund_id": "FM-AC-011", "account": "Inversión", "amount_clp": 5200000},
+        {"fund_id": "FM-MM-002", "account": "Inversión", "amount_clp": 1800000}
+      ]
+    },
+    {
+      "customer_id": "CL-003",
+      "name": "Valentina Soto Pérez",
+      "rut": "13.333.333-3",
+      "age": 27,
+      "city": "Concepción",
+      "occupation": "Diseñadora UX",
+      "gross_monthly_income_clp": 1900000,
+      "risk_level": 5,
+      "investment_horizon_years": 35,
+      "goals": ["Independencia financiera", "Mejorar pensión"],
+      "apv": {"has_apv": false},
+      "holdings": [
+        {"fund_id": "FM-AE-014", "account": "Inversión", "amount_clp": 1200000},
+        {"fund_id": "FM-AS-015", "account": "Inversión", "amount_clp": 900000}
+      ]
+    },
+    {
+      "customer_id": "CL-004",
+      "name": "Rodrigo Fernández Silva",
+      "rut": "14.444.444-4",
+      "age": 45,
+      "city": "Las Condes",
+      "occupation": "Gerente comercial",
+      "gross_monthly_income_clp": 7800000,
+      "risk_level": 3,
+      "investment_horizon_years": 20,
+      "goals": ["Optimizar impuestos", "Educación universitaria de hijos"],
+      "apv": {"has_apv": true, "regime": "B", "monthly_contribution_clp": 500000, "fund_id": "FM-BM-009"},
+      "holdings": [
+        {"fund_id": "FM-BM-009", "account": "APV", "amount_clp": 38000000},
+        {"fund_id": "FM-DL-005", "account": "Inversión", "amount_clp": 22000000},
+        {"fund_id": "FM-AG-013", "account": "Inversión", "amount_clp": 15000000},
+        {"fund_id": "FM-AL-017", "account": "Inversión", "amount_clp": 12000000}
+      ]
+    },
+    {
+      "customer_id": "CL-005",
+      "name": "María José Araya Vega",
+      "rut": "15.555.555-5",
+      "age": 66,
+      "city": "La Serena",
+      "occupation": "Jubilada (ex contadora)",
+      "gross_monthly_income_clp": 950000,
+      "risk_level": 1,
+      "investment_horizon_years": 3,
+      "goals": ["Preservar capital", "Liquidez para salud"],
+      "apv": {"has_apv": false},
+      "holdings": [
+        {"fund_id": "FM-MM-001", "account": "Inversión", "amount_clp": 14000000},
+        {"fund_id": "FM-BM-008", "account": "Inversión", "amount_clp": 6000000}
+      ]
+    },
+    {
+      "customer_id": "CL-006",
+      "name": "Matías Castillo Morales",
+      "rut": "16.666.666-6",
+      "age": 39,
+      "city": "Antofagasta",
+      "occupation": "Ingeniero en minas",
+      "gross_monthly_income_clp": 4600000,
+      "risk_level": 3,
+      "investment_horizon_years": 15,
+      "goals": ["Mejorar pensión", "Diversificar fuera de minería"],
+      "apv": {"has_apv": true, "regime": "A", "monthly_contribution_clp": 250000, "fund_id": "FM-BC-007"},
+      "holdings": [
+        {"fund_id": "FM-BC-007", "account": "APV", "amount_clp": 11000000},
+        {"fund_id": "FM-AS-016", "account": "Inversión", "amount_clp": 8000000},
+        {"fund_id": "FM-DC-003", "account": "Inversión", "amount_clp": 3000000}
+      ]
+    }
+  ]
+}

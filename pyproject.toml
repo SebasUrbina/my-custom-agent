@@ -1,0 +1,42 @@
+[project]
+name = "apv-investment-agent"
+version = "0.1.0"
+description = "Multi-agent Chilean investment advisor (portfolio, APV A/B simulation, mutual funds) built with Google ADK. Synthetic data only."
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "Apache-2.0" }
+dependencies = [
+    "google-adk>=2.16.0",
+    "python-dotenv>=1.0",
+]
+
+[dependency-groups]
+dev = [
+    "google-adk[eval]>=2.16.0",
+    "pytest>=8.0",
+    "pytest-asyncio>=0.24",
+    "ruff>=0.6",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["investment_agent"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]
+markers = [
+    "integration: calls the real Gemini API (needs GOOGLE_API_KEY); skipped otherwise",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "SIM"]
+ignore = ["E501"]

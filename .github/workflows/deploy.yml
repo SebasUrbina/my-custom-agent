@@ -1,0 +1,64 @@
+name: Deploy to Cloud Run
+
+# Manual or on version tags. Requires these repository settings:
+#   vars.GCP_PROJECT_ID, vars.GCP_REGION (e.g. us-central1)
+#   vars.GCP_WORKLOAD_IDENTITY_PROVIDER, vars.GCP_SERVICE_ACCOUNT  (keyless auth)
+#   Secret Manager secret "google-api-key" in the project (Gemini API key)
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+  id-token: write   # Workload Identity Federation
+
+env:
+  SERVICE: apv-investment-agent
+  REGION: ${{ vars.GCP_REGION }}
+  PROJECT_ID: ${{ vars.GCP_PROJECT_ID }}
+  IMAGE: ${{ vars.GCP_REGION }}-docker.pkg.dev/${{ vars.GCP_PROJECT_ID }}/agents/apv-investment-agent:${{ github.sha }}
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - uses: actions/checkout@v4
+
+      - id: auth
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.GCP_SERVICE_ACCOUNT }}
+
+      - uses: google-github-actions/setup-gcloud@v2
+
+      - name: Build & push image (Cloud Build)
+        run: gcloud builds submit --tag "$IMAGE" --project "$PROJECT_ID" .
+
+      - name: Deploy
+        uses: google-github-actions/deploy-cloudrun@v2
+        with:
+          service: ${{ env.SERVICE }}
+          region: ${{ env.REGION }}
+          image: ${{ env.IMAGE }}
+          flags: >-
+            --allow-unauthenticated
+            --min-instances=0
+            --max-instances=3
+            --memory=1Gi
+            --cpu=1
+          env_vars: |
+            GOOGLE_GENAI_USE_VERTEXAI=FALSE
+            OTEL_TO_CLOUD=true
+            GOOGLE_CLOUD_PROJECT=${{ vars.GCP_PROJECT_ID }}
+            LOG_LEVEL=INFO
+            SERVE_WEB_UI=true
+          secrets: |
+            GOOGLE_API_KEY=google-api-key:latest
+
+      - name: Smoke test
+        run: |
+          URL=$(gcloud run services describe "$SERVICE" --region "$REGION" --project "$PROJECT_ID" --format 'value(status.url)')
+          curl -fsS "$URL/list-apps" | tee /dev/stderr | grep -q investment_agent
